@@ -1,0 +1,6 @@
+{
+  "name": "YY STORE",
+  "description": "YY STORE — Boutique de streetwear, sneakers, vêtements et accessoires. Livraison rapide, retours gratuits sous 30 jours.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
