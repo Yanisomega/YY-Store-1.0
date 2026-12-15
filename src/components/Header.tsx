@@ -38,16 +38,21 @@ export function Header({
   return (
     <header className="sticky top-0 z-40 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
-        {/* Zone 1: Single text element wordmark */}
+        {/* Zone 1: Brand Logo */}
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
             onNavigateHome();
           }}
-          className="font-display text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
+          aria-label={brandName}
+          className="inline-flex items-center shrink-0"
         >
-          {brandName}
+          <img
+            src="/assets/aistudio/Capture_d__cran_2026-12-15_012205_e25a8520.png"
+            alt={brandName}
+            className="h-8 w-auto object-contain mix-blend-screen select-none sm:h-9"
+          />
         </a>
 
         {/* Zone 2: 5 concise single-line text nav links */}

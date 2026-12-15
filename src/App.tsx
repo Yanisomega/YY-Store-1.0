@@ -656,9 +656,23 @@ export default function App() {
         <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
           <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-4">
             <div>
-              <span className="font-display text-base font-extrabold tracking-tight text-white">
-                {siteContent.brandName}
-              </span>
+              <a
+                href="#top"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setSelectedProduct(null);
+                  resetAllFilters();
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                aria-label={siteContent.brandName}
+                className="inline-flex items-center"
+              >
+                <img
+                  src="/assets/aistudio/Capture_d__cran_2026-12-15_012205_e25a8520.png"
+                  alt={siteContent.brandName}
+                  className="h-7 w-auto object-contain mix-blend-screen select-none"
+                />
+              </a>
               <p className="mt-3 text-sm leading-relaxed text-zinc-400">
                 {siteContent.footerTagline}
               </p>

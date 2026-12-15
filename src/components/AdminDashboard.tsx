@@ -481,9 +481,11 @@ export function AdminDashboard({
       <header className="sticky top-0 z-30 border-b border-zinc-800 bg-zinc-950/95 backdrop-blur-md">
         <div className="flex h-16 items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
-              {siteContent.brandName}
-            </span>
+            <img
+              src="/assets/aistudio/Capture_d__cran_2026-12-15_012205_e25a8520.png"
+              alt={siteContent.brandName}
+              className="h-7 w-auto shrink-0 object-contain mix-blend-screen select-none"
+            />
             <span className="text-zinc-600" aria-hidden="true">
               /
             </span>
