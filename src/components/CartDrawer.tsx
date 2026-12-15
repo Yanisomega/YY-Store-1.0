@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Award,
   CheckCircle2,
+  CreditCard,
   Minus,
   Plus,
   ShoppingBag,
@@ -21,23 +23,63 @@ interface CartDrawerProps {
   open: boolean;
   items: CartItem[];
   promoCodes: PromoCode[];
+  stripeConfigured?: boolean;
+  externalConfirmedOrder?: OrderRecord | null;
+  onClearExternalConfirmation?: () => void;
   onClose: () => void;
   onUpdateQuantity: (productId: string, color: string, size: string, qty: number) => void;
   onRemoveItem: (productId: string, color: string, size: string) => void;
-  onPlaceOrder: (order: OrderRecord) => void;
+  onClearCart?: () => void;
+  onSubmitOrder: (payload: {
+    items: CartItem[];
+    promoCode?: string;
+    shipping: ShippingDetails;
+  }) => Promise<{
+    ok: boolean;
+    error?: string;
+    order?: OrderRecord;
+    checkoutUrl?: string;
+    loyaltyPoints?: number;
+  }>;
   onOpenOrdersHistory: () => void;
 }
 
 type DrawerStep = 'cart' | 'checkout' | 'confirmation';
+const SAVED_SHIPPING_KEY = 'yy-store-shipping-v1';
+
+const EMPTY_SHIPPING: ShippingDetails = {
+  fullName: '',
+  email: '',
+  phone: '',
+  address: '',
+  postalCode: '',
+  city: '',
+  country: 'France',
+  paymentMethod: 'card',
+};
+
+function loadSavedShipping(): ShippingDetails {
+  try {
+    const raw = localStorage.getItem(SAVED_SHIPPING_KEY);
+    if (!raw) return EMPTY_SHIPPING;
+    return { ...EMPTY_SHIPPING, ...(JSON.parse(raw) as Partial<ShippingDetails>) };
+  } catch {
+    return EMPTY_SHIPPING;
+  }
+}
 
 export function CartDrawer({
   open,
   items,
   promoCodes,
+  stripeConfigured = false,
+  externalConfirmedOrder = null,
+  onClearExternalConfirmation,
   onClose,
   onUpdateQuantity,
   onRemoveItem,
-  onPlaceOrder,
+  onClearCart,
+  onSubmitOrder,
   onOpenOrdersHistory,
 }: CartDrawerProps) {
   const [step, setStep] = useState<DrawerStep>('cart');
@@ -45,18 +87,12 @@ export function CartDrawer({
   const [appliedPromo, setAppliedPromo] = useState<PromoCode | null>(null);
   const [promoFeedback, setPromoFeedback] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
+  const [earnedTotalPoints, setEarnedTotalPoints] = useState<number | null>(null);
+  const [confirmClearCart, setConfirmClearCart] = useState(false);
 
-  const [shipping, setShipping] = useState<ShippingDetails>({
-    fullName: '',
-    email: '',
-    phone: '',
-    address: '',
-    postalCode: '',
-    city: '',
-    country: 'France',
-    paymentMethod: 'card',
-  });
+  const [shipping, setShipping] = useState<ShippingDetails>(loadSavedShipping);
 
   useEffect(() => {
     if (!open) return;
@@ -68,11 +104,19 @@ export function CartDrawer({
   }, [open, onClose]);
 
   useEffect(() => {
-    if (open && items.length > 0 && step === 'confirmation') {
+    if (externalConfirmedOrder) {
+      setConfirmedOrder(externalConfirmedOrder);
+      setStep('confirmation');
+    }
+  }, [externalConfirmedOrder]);
+
+  useEffect(() => {
+    if (open && items.length > 0 && step === 'confirmation' && !externalConfirmedOrder) {
       setStep('cart');
       setConfirmedOrder(null);
+      setEarnedTotalPoints(null);
     }
-  }, [open, items.length, step]);
+  }, [open, items.length, step, externalConfirmedOrder]);
 
   if (!open) return null;
 
@@ -100,10 +144,12 @@ export function CartDrawer({
     100,
     Math.round((afterDiscountCents / FREE_SHIPPING_THRESHOLD_CENTS) * 100)
   );
+  const estimatedPoints = Math.max(10, Math.floor(totalCents / 100) * 10);
+  const publicPromoPills = promoCodes.filter((p) => p.isActive && !p.code.startsWith('FID-'));
 
-  function handleApplyPromo(e: React.FormEvent) {
-    e.preventDefault();
-    const cleaned = promoInput.trim().toUpperCase();
+  function applyPromoCodeString(rawCode: string) {
+    const cleaned = rawCode.trim().toUpperCase();
+    setPromoInput(cleaned);
     if (!cleaned) {
       setAppliedPromo(null);
       setPromoFeedback(null);
@@ -126,7 +172,12 @@ export function CartDrawer({
     setPromoFeedback(`Code ${found.code} appliqué (${found.label}).`);
   }
 
-  function handleSubmitCheckout(e: React.FormEvent) {
+  function handleApplyPromo(e: React.FormEvent) {
+    e.preventDefault();
+    applyPromoCodeString(promoInput);
+  }
+
+  async function handleSubmitCheckout(e: React.FormEvent) {
     e.preventDefault();
     setFormError(null);
 
@@ -142,26 +193,38 @@ export function CartDrawer({
       return;
     }
 
-    const orderNumber = `YY-${Math.floor(1000 + Math.random() * 9000)}`;
-    const newOrder: OrderRecord = {
-      id: orderNumber,
-      createdAt: new Date().toISOString(),
-      status: 'Confirmée',
+    try {
+      localStorage.setItem(SAVED_SHIPPING_KEY, JSON.stringify(shipping));
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    setSubmitting(true);
+    const result = await onSubmitOrder({
       items: [...items],
-      subtotalCents,
-      discountCents,
-      shippingCents,
-      totalCents,
       promoCode: appliedPromo?.code,
       shipping: { ...shipping },
-    };
+    });
+    setSubmitting(false);
 
-    onPlaceOrder(newOrder);
-    setConfirmedOrder(newOrder);
-    setAppliedPromo(null);
-    setPromoInput('');
-    setPromoFeedback(null);
-    setStep('confirmation');
+    if (!result.ok) {
+      setFormError(result.error || 'Impossible de finaliser la commande.');
+      return;
+    }
+
+    if (result.checkoutUrl) {
+      window.location.assign(result.checkoutUrl);
+      return;
+    }
+
+    if (result.order) {
+      setConfirmedOrder(result.order);
+      setEarnedTotalPoints(typeof result.loyaltyPoints === 'number' ? result.loyaltyPoints : null);
+      setAppliedPromo(null);
+      setPromoInput('');
+      setPromoFeedback(null);
+      setStep('confirmation');
+    }
   }
 
   const inputClass =
@@ -174,7 +237,10 @@ export function CartDrawer({
       aria-modal="true"
       aria-label="Panier et commande"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) {
+          onClearExternalConfirmation?.();
+          onClose();
+        }
       }}
     >
       <div className="flex h-full w-full max-w-md flex-col border-l border-zinc-800 bg-zinc-950 text-zinc-100 shadow-2xl">
@@ -202,7 +268,10 @@ export function CartDrawer({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              onClearExternalConfirmation?.();
+              onClose();
+            }}
             aria-label="Fermer le panier"
             className="flex h-10 w-10 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-900 hover:text-white cursor-pointer"
           >
@@ -232,7 +301,15 @@ export function CartDrawer({
                 <span className="font-medium text-white">{confirmedOrder.shipping.email}</span>.
               </p>
 
-              <div className="mt-6 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 text-xs">
+              <div className="mt-4 flex items-center gap-2.5 rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-3 text-xs text-amber-200">
+                <Award className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                <span>
+                  Points crédités sur votre compte fidélité YY
+                  {earnedTotalPoints !== null ? ` (solde : ${earnedTotalPoints} pts)` : ''}.
+                </span>
+              </div>
+
+              <div className="mt-5 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4 text-xs">
                 <p className="font-semibold uppercase tracking-wider text-zinc-400">
                   Adresse de livraison
                 </p>
@@ -245,9 +322,11 @@ export function CartDrawer({
                 <p className="mt-2 text-zinc-400">
                   Mode de règlement :{' '}
                   <span className="text-zinc-200">
-                    {confirmedOrder.shipping.paymentMethod === 'cod'
-                      ? 'Paiement à la livraison (COD)'
-                      : 'Carte bancaire sécurisée'}
+                    {confirmedOrder.paidWithStripe
+                      ? 'Carte bancaire (Stripe vérifié)'
+                      : confirmedOrder.shipping.paymentMethod === 'cod'
+                        ? 'Paiement à la livraison (COD)'
+                        : 'Carte bancaire sécurisée'}
                   </span>
                 </p>
               </div>
@@ -285,6 +364,7 @@ export function CartDrawer({
               <button
                 type="button"
                 onClick={() => {
+                  onClearExternalConfirmation?.();
                   onClose();
                   onOpenOrdersHistory();
                 }}
@@ -294,7 +374,10 @@ export function CartDrawer({
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => {
+                  onClearExternalConfirmation?.();
+                  onClose();
+                }}
                 className="h-11 w-full rounded-lg border border-zinc-700 text-sm font-semibold text-zinc-200 hover:border-zinc-500 hover:text-white cursor-pointer"
               >
                 Continuer mes achats
@@ -324,13 +407,37 @@ export function CartDrawer({
         ) : step === 'cart' ? (
           /* Step 1: Cart Items */
           <>
-            {/* Free shipping progress */}
+            {/* Free shipping progress + quick clear */}
             <div className="border-b border-zinc-800 bg-zinc-900/40 px-6 py-3.5">
-              <p className="text-xs text-zinc-300 tabular-nums">
-                {remainingForFreeShipping === 0
-                  ? 'Livraison suivie offerte débloquée.'
-                  : `Plus que ${formatEuro(remainingForFreeShipping)} pour bénéficier de la livraison offerte.`}
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs text-zinc-300 tabular-nums">
+                  {remainingForFreeShipping === 0
+                    ? 'Livraison suivie offerte débloquée.'
+                    : `Plus que ${formatEuro(remainingForFreeShipping)} pour la livraison offerte.`}
+                </p>
+                {onClearCart && items.length > 0 && (
+                  confirmClearCart ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearCart();
+                        setConfirmClearCart(false);
+                      }}
+                      className="text-[11px] font-semibold text-red-400 hover:text-red-300 whitespace-nowrap cursor-pointer"
+                    >
+                      Confirmer ?
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearCart(true)}
+                      className="text-[11px] text-zinc-400 underline underline-offset-2 hover:text-white whitespace-nowrap cursor-pointer"
+                    >
+                      Vider
+                    </button>
+                  )
+                )}
+              </div>
               <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
                 <div
                   className="h-full bg-amber-400 transition-all duration-300"
@@ -431,7 +538,7 @@ export function CartDrawer({
                     type="text"
                     value={promoInput}
                     onChange={(e) => setPromoInput(e.target.value)}
-                    placeholder="Code promo (ex. BIENVENUE10)"
+                    placeholder="Code promo ou fidélité (ex. BIENVENUE10)"
                     className="h-10 w-full rounded-lg border border-zinc-700 bg-zinc-950 pl-9 pr-3 font-mono text-xs uppercase text-white placeholder:normal-case placeholder:font-sans placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
                   />
                 </div>
@@ -442,6 +549,30 @@ export function CartDrawer({
                   Appliquer
                 </button>
               </form>
+
+              {publicPromoPills.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-zinc-500">Codes actifs :</span>
+                  {publicPromoPills.map((promo) => {
+                    const isApplied = appliedPromo?.code === promo.code;
+                    return (
+                      <button
+                        key={promo.id}
+                        type="button"
+                        onClick={() => applyPromoCodeString(promo.code)}
+                        title={promo.label}
+                        className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                          isApplied
+                            ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                            : 'border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-amber-400 hover:text-amber-400'
+                        }`}
+                      >
+                        {promo.code}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {promoFeedback && (
                 <p
@@ -476,10 +607,22 @@ export function CartDrawer({
                 </div>
               </dl>
 
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+                {totalCents >= 8000 ? (
+                  <span className="inline-flex items-center gap-1">
+                    <CreditCard className="h-3 w-3 text-amber-400" aria-hidden="true" />
+                    3× {formatEuro(Math.round(totalCents / 3))} sans frais
+                  </span>
+                ) : (
+                  <span>Paiement sécurisé</span>
+                )}
+                <span className="font-mono text-amber-400">+{estimatedPoints} pts fidélité</span>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setStep('checkout')}
-                className="mt-5 h-12 w-full rounded-lg bg-amber-400 text-sm font-bold text-zinc-950 transition-colors hover:bg-amber-300 cursor-pointer"
+                className="mt-4 h-12 w-full rounded-lg bg-amber-400 text-sm font-bold text-zinc-950 transition-colors hover:bg-amber-300 cursor-pointer"
               >
                 Passer la commande
               </button>
@@ -492,6 +635,26 @@ export function CartDrawer({
               {formError && (
                 <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300">
                   {formError}
+                </div>
+              )}
+
+              {(shipping.fullName || shipping.address) && (
+                <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
+                  <span>Coordonnées pré-remplies automatiquement</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShipping(EMPTY_SHIPPING);
+                      try {
+                        localStorage.removeItem(SAVED_SHIPPING_KEY);
+                      } catch {
+                        // Ignore
+                      }
+                    }}
+                    className="text-zinc-400 underline underline-offset-2 hover:text-white cursor-pointer"
+                  >
+                    Effacer
+                  </button>
                 </div>
               )}
 
@@ -607,9 +770,15 @@ export function CartDrawer({
                         onChange={() => setShipping({ ...shipping, paymentMethod: 'card' })}
                         className="accent-amber-400"
                       />
-                      <span>Carte bancaire sécurisée</span>
+                      <span>
+                        {stripeConfigured ? 'Carte bancaire (Stripe)' : 'Carte bancaire sécurisée'}
+                      </span>
                     </span>
-                    <span className="font-mono text-xs text-zinc-400">Instantané</span>
+                    <span className="font-mono text-xs text-zinc-400">
+                      {totalCents >= 8000
+                        ? `3× ${formatEuro(Math.round(totalCents / 3))}`
+                        : 'Instantané'}
+                    </span>
                   </label>
 
                   <label
@@ -646,13 +815,19 @@ export function CartDrawer({
                 {shippingCents === 0
                   ? 'Livraison suivie incluse gratuitement.'
                   : `Inclut ${formatEuro(shippingCents)} de livraison suivie.`}
+                {` · +${estimatedPoints} pts fidélité YY`}
               </p>
 
               <button
                 type="submit"
-                className="mt-4 h-12 w-full rounded-lg bg-amber-400 text-sm font-bold text-zinc-950 transition-colors hover:bg-amber-300 cursor-pointer"
+                disabled={submitting}
+                className="mt-4 h-12 w-full rounded-lg bg-amber-400 text-sm font-bold text-zinc-950 transition-colors hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
               >
-                Confirmer la commande
+                {submitting
+                  ? 'Traitement en cours...'
+                  : shipping.paymentMethod === 'card' && stripeConfigured
+                    ? 'Payer par carte via Stripe'
+                    : 'Confirmer la commande'}
               </button>
             </div>
           </form>

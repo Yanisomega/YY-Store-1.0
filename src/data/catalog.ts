@@ -1,6 +1,7 @@
-import { CategorySlug, Product, PromoCode, SiteContent } from '../types/store';
+import type { CategorySlug, Product, ProductReview, PromoCode, SiteContent } from '../types/store';
 
 export const HERO_IMAGE_URL = '/src/assets/images/regenerated_image_1797300462930.png';
+export const STORY_IMAGE_URL = '/src/assets/images/regenerated_image_1797299657406.png';
 
 export const FREE_SHIPPING_THRESHOLD_CENTS = 8000;
 export const STANDARD_SHIPPING_CENTS = 590;
@@ -60,12 +61,14 @@ export const DEFAULT_SITE_CONTENT: SiteContent = {
     'Streetwear lourd, sneakers techniques et accessoires essentiels sélectionnés avec exigence. Expédition sous 48 h et retours gratuits sous 30 jours.',
   heroPrimaryCta: 'Explorer la boutique',
   heroSecondaryCta: 'Voir les promotions',
+  heroImageUrl: HERO_IMAGE_URL,
   catalogEyebrow: 'Catalogue sélectionné',
   catalogTitleAll: 'Toutes les pièces',
   storyEyebrow: 'Approche directe',
   storyTitle: 'La sélection directe, sans stockage inutile.',
   storyBody:
     'YY STORE collabore directement avec des ateliers et partenaires logistiques vérifiés. Moins d’intermédiaires, des grammages textiles contrôlés et une expédition depuis l’entrepôt le plus proche.',
+  storyImageUrl: STORY_IMAGE_URL,
   guarantee1Title: 'Expédition 48 h',
   guarantee1Subtitle: 'Offerte dès 80 € avec suivi',
   guarantee2Title: 'Retours 30 jours',
@@ -249,6 +252,49 @@ export function getProductImages(product: Pick<Product, 'images' | 'imageUrl'>):
   }
   return result;
 }
+
+export const DEFAULT_REVIEWS: ProductReview[] = [
+  {
+    id: 'rev-1',
+    productId: 'yy-hoodie-onyx',
+    authorName: 'Lucas M.',
+    rating: 5,
+    fitFeedback: 'normal',
+    comment: 'Grammage très épais et coupe boxy nickel. Garde sa forme après lavage.',
+    createdAt: '2026-11-22T14:20:00.000Z',
+    verifiedPurchase: true,
+  },
+  {
+    id: 'rev-2',
+    productId: 'yy-hoodie-onyx',
+    authorName: 'Inès B.',
+    rating: 5,
+    fitFeedback: 'normal',
+    comment: 'Capuche bien structurée sans cordon, exactement le rendu streetwear que je cherchais.',
+    createdAt: '2026-12-03T10:15:00.000Z',
+    verifiedPurchase: true,
+  },
+  {
+    id: 'rev-3',
+    productId: 'yy-sneakers-aero',
+    authorName: 'Mehdi K.',
+    rating: 5,
+    fitFeedback: 'normal',
+    comment: 'Super confortables dès la première sortie, le suède gris est très propre.',
+    createdAt: '2026-12-05T17:40:00.000Z',
+    verifiedPurchase: true,
+  },
+  {
+    id: 'rev-4',
+    productId: 'yy-cargo-slate',
+    authorName: 'Théo R.',
+    rating: 4,
+    fitFeedback: 'grand',
+    comment: 'Tissu ripstop solide et poches pratiques. Coupe ample très agréable.',
+    createdAt: '2026-12-08T11:30:00.000Z',
+    verifiedPurchase: true,
+  },
+];
 
 export function formatEuro(cents: number): string {
   return new Intl.NumberFormat('fr-FR', {

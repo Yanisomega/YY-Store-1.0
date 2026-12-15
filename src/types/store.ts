@@ -2,7 +2,7 @@ export type CategorySlug = 'all' | 'streetwear' | 'sneakers' | 'vetements' | 'ac
 
 export type SortOption = 'recent' | 'price-asc' | 'price-desc' | 'name';
 
-export type CollectionFilter = 'all' | 'new' | 'best-seller' | 'promo';
+export type CollectionFilter = 'all' | 'new' | 'best-seller' | 'promo' | 'favorites';
 
 export type BlueprintVariant = 'tee-boxy' | 'runner-onyx' | 'cap-nylon';
 
@@ -20,9 +20,13 @@ export interface Product {
   imageUrl?: string;
   images?: string[];
   blueprint?: BlueprintVariant;
+  brand?: string;
   colors: string[];
   sizes: string[];
   stock: number;
+  sizeStocks?: Record<string, number>;
+  viewCount?: number;
+  salesCount?: number;
   isNew?: boolean;
   isBestSeller?: boolean;
   tag?: string;
@@ -72,7 +76,37 @@ export interface OrderRecord {
   shippingCents: number;
   totalCents: number;
   promoCode?: string;
+  paidWithStripe?: boolean;
+  stripeSessionId?: string;
   shipping: ShippingDetails;
+}
+
+export interface ProductReview {
+  id: string;
+  productId: string;
+  authorName: string;
+  rating: number;
+  fitFeedback: 'petit' | 'normal' | 'grand';
+  comment: string;
+  createdAt: string;
+  verifiedPurchase?: boolean;
+}
+
+export interface StockAlert {
+  id: string;
+  productId: string;
+  productName: string;
+  size: string;
+  email: string;
+  createdAt: string;
+}
+
+export interface LoyaltyProfile {
+  email: string;
+  points: number;
+  totalSpentCents: number;
+  generatedCodes: string[];
+  orders: OrderRecord[];
 }
 
 export type InfoTopic =
@@ -92,11 +126,13 @@ export interface SiteContent {
   heroDescription: string;
   heroPrimaryCta: string;
   heroSecondaryCta: string;
+  heroImageUrl?: string;
   catalogEyebrow: string;
   catalogTitleAll: string;
   storyEyebrow: string;
   storyTitle: string;
   storyBody: string;
+  storyImageUrl?: string;
   guarantee1Title: string;
   guarantee1Subtitle: string;
   guarantee2Title: string;

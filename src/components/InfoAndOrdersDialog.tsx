@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { Package, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, Copy, Package, RotateCcw, Search, X } from 'lucide-react';
 import { formatEuro } from '../data/catalog';
 import { InfoTopic, OrderRecord } from '../types/store';
 
@@ -97,7 +97,10 @@ function getInfoContent(
 }
 
 export function InfoDialog({ topic, brandName, contactEmail, onClose }: InfoDialogProps) {
+  const [copiedEmail, setCopiedEmail] = useState(false);
+
   useEffect(() => {
+    setCopiedEmail(false);
     if (!topic) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
@@ -108,6 +111,13 @@ export function InfoDialog({ topic, brandName, contactEmail, onClose }: InfoDial
 
   if (!topic) return null;
   const content = getInfoContent(brandName, contactEmail)[topic];
+
+  function handleCopyEmail() {
+    navigator.clipboard?.writeText(contactEmail).then(() => {
+      setCopiedEmail(true);
+      window.setTimeout(() => setCopiedEmail(false), 2000);
+    });
+  }
 
   return (
     <div
@@ -141,7 +151,28 @@ export function InfoDialog({ topic, brandName, contactEmail, onClose }: InfoDial
           ))}
         </div>
 
-        <div className="mt-7 flex justify-end">
+        <div className="mt-7 flex flex-wrap items-center justify-between gap-3">
+          {topic === 'contact' ? (
+            <button
+              type="button"
+              onClick={handleCopyEmail}
+              className="inline-flex h-10 items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-4 text-xs font-semibold text-zinc-200 transition-colors hover:border-amber-400 hover:text-amber-400 cursor-pointer"
+            >
+              {copiedEmail ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>Adresse copiée</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Copier {contactEmail}</span>
+                </>
+              )}
+            </button>
+          ) : (
+            <span />
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -159,9 +190,14 @@ interface OrdersDialogProps {
   open: boolean;
   orders: OrderRecord[];
   onClose: () => void;
+  onReorder?: (order: OrderRecord) => void;
 }
 
-export function OrdersDialog({ open, orders, onClose }: OrdersDialogProps) {
+const ORDER_STEPS: OrderRecord['status'][] = ['Confirmée', 'En préparation', 'Expédiée'];
+
+export function OrdersDialog({ open, orders, onClose, onReorder }: OrdersDialogProps) {
+  const [query, setQuery] = useState('');
+
   useEffect(() => {
     if (!open) return;
     function onKeyDown(e: KeyboardEvent) {
@@ -172,6 +208,16 @@ export function OrdersDialog({ open, orders, onClose }: OrdersDialogProps) {
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const trimmed = query.trim().toLowerCase();
+  const visibleOrders = trimmed
+    ? orders.filter(
+        (o) =>
+          o.id.toLowerCase().includes(trimmed) ||
+          o.shipping.email.toLowerCase().includes(trimmed) ||
+          o.items.some((item) => item.name.toLowerCase().includes(trimmed))
+      )
+    : orders;
 
   return (
     <div
@@ -196,69 +242,139 @@ export function OrdersDialog({ open, orders, onClose }: OrdersDialogProps) {
           </button>
         </div>
 
+        {orders.length > 1 && (
+          <div className="border-b border-zinc-800 px-6 py-3">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Rechercher par n° de commande (YY-...) ou article..."
+                aria-label="Rechercher une commande"
+                className="h-10 w-full rounded-lg border border-zinc-800 bg-zinc-900 pl-9 pr-3 text-sm text-white placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto p-6">
-          {orders.length === 0 ? (
+          {visibleOrders.length === 0 ? (
             <div className="py-10 text-center">
               <Package className="mx-auto h-8 w-8 text-zinc-500" aria-hidden="true" />
               <p className="mt-4 text-base font-semibold text-white">
-                Aucune commande enregistrée
+                {orders.length === 0
+                  ? 'Aucune commande enregistrée'
+                  : 'Aucune commande correspondante'}
               </p>
               <p className="mt-1 text-sm text-zinc-400">
-                Vos commandes passées sur cette boutique apparaîtront ici avec leur statut de suivi.
+                {orders.length === 0
+                  ? 'Vos commandes passées sur cette boutique apparaîtront ici avec leur statut de suivi.'
+                  : 'Essayez avec un autre numéro de référence ou nom d’article.'}
               </p>
             </div>
           ) : (
             <div className="space-y-4">
-              {orders.map((order) => (
-                <div
-                  key={order.id}
-                  className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
-                    <div>
-                      <span className="font-mono text-sm font-bold text-white">
-                        #{order.id}
-                      </span>
-                      <span className="mx-2 text-zinc-600">·</span>
-                      <span className="text-xs text-zinc-400">
-                        {new Date(order.createdAt).toLocaleDateString('fr-FR', {
-                          day: '2-digit',
-                          month: 'long',
-                          year: 'numeric',
-                        })}
-                      </span>
-                    </div>
-                    <span className="text-xs font-semibold text-emerald-400">
-                      {order.status} · Préparation expédition
-                    </span>
-                  </div>
-
-                  <div className="mt-3 space-y-1.5 text-sm">
-                    {order.items.map((item) => (
-                      <div
-                        key={`${order.id}-${item.productId}-${item.color}-${item.size}`}
-                        className="flex justify-between text-zinc-300"
-                      >
-                        <span>
-                          {item.quantity} × {item.name} ({item.color}, {item.size})
+              {visibleOrders.map((order) => {
+                const currentStepIdx = Math.max(0, ORDER_STEPS.indexOf(order.status));
+                return (
+                  <div
+                    key={order.id}
+                    className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+                      <div>
+                        <span className="font-mono text-sm font-bold text-white">
+                          #{order.id}
                         </span>
-                        <span className="font-mono tabular-nums text-zinc-100">
-                          {formatEuro(item.priceCents * item.quantity)}
+                        <span className="mx-2 text-zinc-600">·</span>
+                        <span className="text-xs text-zinc-400">
+                          {new Date(order.createdAt).toLocaleDateString('fr-FR', {
+                            day: '2-digit',
+                            month: 'long',
+                            year: 'numeric',
+                          })}
                         </span>
                       </div>
-                    ))}
-                  </div>
+                      <span
+                        className={`text-xs font-semibold ${
+                          order.status === 'Expédiée'
+                            ? 'text-emerald-400'
+                            : order.status === 'En préparation'
+                              ? 'text-amber-400'
+                              : 'text-sky-400'
+                        }`}
+                      >
+                        {order.status}
+                      </span>
+                    </div>
 
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
-                    <span>
-                      Livraison : {order.shipping.city} ({order.shipping.postalCode})
-                    </span>
-                    <span className="font-mono text-sm font-bold tabular-nums text-amber-400">
-                      Total : {formatEuro(order.totalCents)}
-                    </span>
+                    {/* 3-step visual order progress */}
+                    <div className="mt-3 grid grid-cols-3 gap-2">
+                      {ORDER_STEPS.map((stepLabel, idx) => {
+                        const done = idx <= currentStepIdx;
+                        return (
+                          <div key={stepLabel} className="space-y-1">
+                            <div
+                              className={`h-1 w-full rounded-full ${
+                                done ? 'bg-amber-400' : 'bg-zinc-800'
+                              }`}
+                            />
+                            <p
+                              className={`text-[11px] ${
+                                done ? 'font-medium text-zinc-200' : 'text-zinc-500'
+                              }`}
+                            >
+                              {stepLabel}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-4 space-y-1.5 text-sm">
+                      {order.items.map((item) => (
+                        <div
+                          key={`${order.id}-${item.productId}-${item.color}-${item.size}`}
+                          className="flex justify-between text-zinc-300"
+                        >
+                          <span>
+                            {item.quantity} × {item.name} ({item.color}, {item.size})
+                          </span>
+                          <span className="font-mono tabular-nums text-zinc-100">
+                            {formatEuro(item.priceCents * item.quantity)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+                      <span>
+                        Livraison : {order.shipping.city} ({order.shipping.postalCode})
+                      </span>
+
+                      <div className="flex items-center gap-3">
+                        {onReorder && (
+                          <button
+                            type="button"
+                            onClick={() => onReorder(order)}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 text-xs font-semibold text-zinc-200 transition-colors hover:border-amber-400 hover:text-amber-400 cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                            <span>Commander à nouveau</span>
+                          </button>
+                        )}
+                        <span className="font-mono text-sm font-bold tabular-nums text-amber-400">
+                          Total : {formatEuro(order.totalCents)}
+                        </span>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

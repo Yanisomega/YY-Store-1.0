@@ -2,15 +2,21 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
+  Bell,
   Check,
   ChevronLeft,
   ChevronRight,
+  Download,
   Edit3,
+  Eye,
   FileText,
   ImagePlus,
+  Lock,
+  LogOut,
   Minus,
   Package,
   Plus,
+  Printer,
   RotateCcw,
   Search,
   ShoppingCart,
@@ -19,7 +25,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { CATEGORIES, PRESET_STUDIO_IMAGES, formatEuro, getProductImages } from '../data/catalog';
+import {
+  CATEGORIES,
+  HERO_IMAGE_URL,
+  PRESET_STUDIO_IMAGES,
+  STORY_IMAGE_URL,
+  formatEuro,
+  getProductImages,
+} from '../data/catalog';
 import {
   BlueprintVariant,
   CategorySlug,
@@ -27,6 +40,7 @@ import {
   Product,
   PromoCode,
   SiteContent,
+  StockAlert,
 } from '../types/store';
 import { ProductVisual } from './ProductVisual';
 
@@ -34,18 +48,25 @@ type AdminTab = 'overview' | 'products' | 'orders' | 'promos' | 'content';
 
 interface AdminDashboardProps {
   adminEmail: string;
+  adminToken: string | null;
+  adminAuthStatus: { needsSetup: boolean; stripeConfigured: boolean };
   products: Product[];
   orders: OrderRecord[];
   promoCodes: PromoCode[];
+  stockAlerts: StockAlert[];
   siteContent: SiteContent;
+  onLoginSuccess: (token: string) => void;
+  onLogoutAdmin: () => void;
   onAddProduct: (product: Product) => void;
   onUpdateProduct: (product: Product) => void;
   onDeleteProduct: (productId: string) => void;
   onResetCatalog: () => void;
   onUpdateOrderStatus: (orderId: string, status: OrderRecord['status']) => void;
+  onExportOrdersCsv: () => void;
   onAddPromo: (promo: PromoCode) => void;
   onTogglePromo: (promoId: string) => void;
   onDeletePromo: (promoId: string) => void;
+  onDeleteStockAlert: (alertId: string) => void;
   onSaveSiteContent: (content: SiteContent) => void;
   onResetSiteContent: () => void;
   onExitAdmin: () => void;
@@ -69,10 +90,13 @@ const MAX_PRODUCT_IMAGES = 6;
 interface ProductDraft {
   id?: string;
   name: string;
+  brand: string;
   category: Exclude<CategorySlug, 'all'>;
   priceEuro: string;
   compareEuro: string;
   stock: string;
+  useSizeStocks: boolean;
+  sizeStocks: Record<string, string>;
   colorsText: string;
   sizesText: string;
   description: string;
@@ -89,10 +113,13 @@ interface ProductDraft {
 function emptyDraft(): ProductDraft {
   return {
     name: '',
+    brand: 'YY STUDIO',
     category: 'streetwear',
     priceEuro: '79.00',
     compareEuro: '',
     stock: '15',
+    useSizeStocks: false,
+    sizeStocks: {},
     colorsText: 'Noir Profond, Craie',
     sizesText: 'S, M, L, XL',
     description: '',
@@ -109,15 +136,24 @@ function emptyDraft(): ProductDraft {
 
 function productToDraft(product: Product): ProductDraft {
   const existingImages = getProductImages(product);
+  const sizeStocksStrings: Record<string, string> = {};
+  if (product.sizeStocks) {
+    for (const [sz, qty] of Object.entries(product.sizeStocks)) {
+      sizeStocksStrings[sz] = String(qty);
+    }
+  }
   return {
     id: product.id,
     name: product.name,
+    brand: product.brand || '',
     category: product.category,
     priceEuro: (product.priceCents / 100).toFixed(2),
     compareEuro: product.compareAtPriceCents
       ? (product.compareAtPriceCents / 100).toFixed(2)
       : '',
     stock: String(product.stock),
+    useSizeStocks: Boolean(product.sizeStocks && Object.keys(product.sizeStocks).length > 0),
+    sizeStocks: sizeStocksStrings,
     colorsText: product.colors.join(', '),
     sizesText: product.sizes.join(', '),
     description: product.description,
@@ -172,18 +208,25 @@ async function compressUploadedImage(file: File): Promise<string> {
 
 export function AdminDashboard({
   adminEmail,
+  adminToken,
+  adminAuthStatus,
   products,
   orders,
   promoCodes,
+  stockAlerts,
   siteContent,
+  onLoginSuccess,
+  onLogoutAdmin,
   onAddProduct,
   onUpdateProduct,
   onDeleteProduct,
   onResetCatalog,
   onUpdateOrderStatus,
+  onExportOrdersCsv,
   onAddPromo,
   onTogglePromo,
   onDeletePromo,
+  onDeleteStockAlert,
   onSaveSiteContent,
   onResetSiteContent,
   onExitAdmin,
@@ -193,12 +236,18 @@ export function AdminDashboard({
   const [categoryFilter, setCategoryFilter] = useState<CategorySlug>('all');
   const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | OrderRecord['status']>('all');
 
+  const [authPasscode, setAuthPasscode] = useState('');
+  const [authConfirm, setAuthConfirm] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+
   const [editorOpen, setEditorOpen] = useState(false);
   const [draft, setDraft] = useState<ProductDraft>(emptyDraft);
   const [previewPhotoIndex, setPreviewPhotoIndex] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [printOrder, setPrintOrder] = useState<OrderRecord | null>(null);
 
   const [promoCodeInput, setPromoCodeInput] = useState('');
   const [promoKind, setPromoKind] = useState<'percent' | 'fixed'>('percent');
@@ -217,6 +266,36 @@ export function AdminDashboard({
     window.setTimeout(() => setToastMessage(null), 2600);
   }
 
+  async function handleAuthSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    if (adminAuthStatus.needsSetup && authPasscode !== authConfirm) {
+      setAuthError('Les deux mots de passe ne correspondent pas.');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const endpoint = adminAuthStatus.needsSetup ? '/api/admin/setup' : '/api/admin/login';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: authPasscode }),
+      });
+      const data = (await res.json()) as { token?: string; error?: string };
+      if (!res.ok || !data.token) {
+        setAuthError(data.error || 'Connexion refusée.');
+        return;
+      }
+      setAuthPasscode('');
+      setAuthConfirm('');
+      onLoginSuccess(data.token);
+    } catch {
+      setAuthError('Impossible de joindre le serveur.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
   const totalRevenueCents = useMemo(
     () => orders.reduce((sum, o) => sum + o.totalCents, 0),
     [orders]
@@ -231,6 +310,15 @@ export function AdminDashboard({
     () => products.filter((p) => p.stock <= 10).sort((a, b) => a.stock - b.stock),
     [products]
   );
+
+  const topProductsAnalytics = useMemo(() => {
+    return [...products]
+      .sort(
+        (a, b) =>
+          (b.salesCount || 0) * 10 + (b.viewCount || 0) - ((a.salesCount || 0) * 10 + (a.viewCount || 0))
+      )
+      .slice(0, 5);
+  }, [products]);
 
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
@@ -375,11 +463,26 @@ export function AdminDashboard({
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+    const finalSizes = sizes.length > 0 ? sizes : ['Unique'];
+
+    let computedSizeStocks: Record<string, number> | undefined;
+    let finalStock = parsedStock;
+    if (draft.useSizeStocks) {
+      computedSizeStocks = {};
+      let sum = 0;
+      for (const sz of finalSizes) {
+        const qty = Math.max(0, parseInt(draft.sizeStocks[sz] ?? '0', 10) || 0);
+        computedSizeStocks[sz] = qty;
+        sum += qty;
+      }
+      finalStock = sum;
+    }
 
     const productPayload: Product = {
       id: draft.id || `yy-${slugify(trimmedName)}-${Date.now().toString(36)}`,
       slug: `${slugify(trimmedName)}-${Date.now().toString(36).slice(-4)}`,
       name: trimmedName,
+      brand: draft.brand.trim() || undefined,
       category: draft.category,
       categoryLabel: CATEGORY_LABELS[draft.category],
       priceCents: parsedPrice,
@@ -393,8 +496,9 @@ export function AdminDashboard({
       images: draft.visualKind === 'image' ? draft.images : undefined,
       blueprint: draft.visualKind === 'blueprint' ? draft.blueprint : undefined,
       colors: colors.length > 0 ? colors : ['Noir'],
-      sizes: sizes.length > 0 ? sizes : ['Unique'],
-      stock: parsedStock,
+      sizes: finalSizes,
+      stock: finalStock,
+      sizeStocks: computedSizeStocks,
       isNew: draft.isNew,
       isBestSeller: draft.isBestSeller,
       tag: draft.tag.trim() || undefined,
@@ -404,6 +508,8 @@ export function AdminDashboard({
       const existing = products.find((p) => p.id === draft.id);
       if (existing) {
         productPayload.slug = existing.slug;
+        productPayload.viewCount = existing.viewCount;
+        productPayload.salesCount = existing.salesCount;
       }
       onUpdateProduct(productPayload);
       showToast(`Article « ${productPayload.name} » mis à jour.`);
@@ -475,6 +581,100 @@ export function AdminDashboard({
     content: 'Textes du site',
   };
 
+  if (!adminToken) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-zinc-950 px-4 text-zinc-100">
+        <div className="w-full max-w-md border border-zinc-800 bg-zinc-950 p-7 shadow-2xl">
+          <div className="flex items-center justify-between border-b border-zinc-800 pb-5">
+            <img
+              src="/assets/aistudio/Capture_d__cran_2026-12-15_012205_e25a8520.png"
+              alt={siteContent.brandName}
+              className="h-7 w-auto object-contain mix-blend-screen select-none"
+            />
+            <span className="inline-flex items-center gap-1.5 border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-400">
+              <Lock className="h-3 w-3" aria-hidden="true" />
+              Admin
+            </span>
+          </div>
+
+          <h1 className="mt-6 font-display text-xl font-extrabold uppercase text-white">
+            {adminAuthStatus.needsSetup
+              ? 'Créer votre mot de passe administrateur'
+              : 'Connexion administrateur'}
+          </h1>
+          <p className="mt-1.5 text-sm text-zinc-400">
+            {adminAuthStatus.needsSetup
+              ? 'Protégez votre catalogue, vos prix, vos commandes et les textes du site avant de partager la boutique.'
+              : 'Saisissez votre mot de passe administrateur pour accéder à l’espace de gestion.'}
+          </p>
+
+          <form onSubmit={handleAuthSubmit} className="mt-6 space-y-4">
+            {authError && (
+              <div className="border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+                {authError}
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-zinc-300" htmlFor="adm-pass">
+                Mot de passe administrateur *
+              </label>
+              <input
+                id="adm-pass"
+                type="password"
+                required
+                minLength={4}
+                value={authPasscode}
+                onChange={(e) => setAuthPasscode(e.target.value)}
+                placeholder="4 caractères minimum"
+                className={inputClass}
+              />
+            </div>
+
+            {adminAuthStatus.needsSetup && (
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-zinc-300" htmlFor="adm-pass2">
+                  Confirmer le mot de passe *
+                </label>
+                <input
+                  id="adm-pass2"
+                  type="password"
+                  required
+                  minLength={4}
+                  value={authConfirm}
+                  onChange={(e) => setAuthConfirm(e.target.value)}
+                  placeholder="Répétez le mot de passe"
+                  className={inputClass}
+                />
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="h-11 w-full bg-amber-400 text-xs font-extrabold uppercase tracking-wider text-zinc-950 transition-colors hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
+            >
+              {authLoading
+                ? 'Vérification...'
+                : adminAuthStatus.needsSetup
+                  ? 'Activer et accéder à l’administration'
+                  : 'Déverrouiller l’administration'}
+            </button>
+          </form>
+
+          <button
+            type="button"
+            onClick={onExitAdmin}
+            className="mt-4 inline-flex h-10 w-full items-center justify-center gap-2 border border-zinc-800 text-xs font-semibold text-zinc-400 transition-colors hover:border-zinc-600 hover:text-white cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Retour à la boutique</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-zinc-950 text-zinc-100">
       {/* Admin Top Header (Breadcrumb Left, Actions Right) */}
@@ -500,8 +700,17 @@ export function AdminDashboard({
             </span>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <span className="hidden md:inline text-xs text-zinc-400">{adminEmail}</span>
+            <button
+              type="button"
+              onClick={onLogoutAdmin}
+              title="Verrouiller l’espace administrateur"
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs font-medium text-zinc-400 transition-colors hover:border-zinc-600 hover:text-white cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Verrouiller</span>
+            </button>
             <button
               type="button"
               onClick={onExitAdmin}
@@ -700,6 +909,82 @@ export function AdminDashboard({
                             <span className="font-mono text-xs font-bold tabular-nums text-white">
                               {formatEuro(order.totalCents)}
                             </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </div>
+
+                {/* Analytics & Stock Alerts Split */}
+                <div className="grid gap-6 lg:grid-cols-2">
+                  <section className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-6">
+                    <div className="flex items-center justify-between border-b border-zinc-800 pb-4">
+                      <h2 className="font-display text-base font-bold text-white">
+                        Articles les plus consultés &amp; vendus
+                      </h2>
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                        {adminAuthStatus.stripeConfigured ? 'Stripe actif' : 'Paiement direct / COD'}
+                      </span>
+                    </div>
+                    <div className="mt-3 divide-y divide-zinc-800">
+                      {topProductsAnalytics.map((item) => (
+                        <div
+                          key={`stat-${item.id}`}
+                          className="flex items-center justify-between gap-3 py-3 text-sm"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-zinc-100">{item.name}</p>
+                            <p className="text-xs text-zinc-400">
+                              {item.brand || item.categoryLabel}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-4 font-mono text-xs tabular-nums shrink-0">
+                            <span className="inline-flex items-center gap-1 text-zinc-300">
+                              <Eye className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+                              {item.viewCount || 0}
+                            </span>
+                            <span className="font-bold text-amber-400">
+                              {item.salesCount || 0} vente{(item.salesCount || 0) > 1 ? 's' : ''}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+
+                  <section className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-6">
+                    <div className="flex items-center justify-between border-b border-zinc-800 pb-4">
+                      <h2 className="inline-flex items-center gap-2 font-display text-base font-bold text-white">
+                        <Bell className="h-4 w-4 text-amber-400" aria-hidden="true" />
+                        <span>Alertes retour en stock ({stockAlerts.length})</span>
+                      </h2>
+                    </div>
+                    {stockAlerts.length === 0 ? (
+                      <p className="py-8 text-center text-sm text-zinc-400">
+                        Aucune demande de réassort client en attente.
+                      </p>
+                    ) : (
+                      <div className="mt-3 divide-y divide-zinc-800">
+                        {stockAlerts.map((alert) => (
+                          <div
+                            key={alert.id}
+                            className="flex items-center justify-between gap-3 py-3 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-medium text-white">
+                                {alert.productName} · Taille {alert.size}
+                              </p>
+                              <p className="truncate text-zinc-400">{alert.email}</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteStockAlert(alert.id)}
+                              aria-label={`Marquer l'alerte de ${alert.email} comme traitée`}
+                              className="inline-flex h-8 items-center rounded border border-zinc-700 px-2.5 text-[11px] font-medium text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-400 cursor-pointer shrink-0"
+                            >
+                              Traitée
+                            </button>
                           </div>
                         ))}
                       </div>
@@ -956,26 +1241,39 @@ export function AdminDashboard({
                     </p>
                   </div>
 
-                  <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/70 p-1">
-                    {(['all', 'Confirmée', 'En préparation', 'Expédiée'] as const).map(
-                      (status) => {
-                        const active = orderStatusFilter === status;
-                        return (
-                          <button
-                            key={status}
-                            type="button"
-                            onClick={() => setOrderStatusFilter(status)}
-                            className={`h-9 rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                              active
-                                ? 'bg-zinc-100 text-zinc-950'
-                                : 'text-zinc-400 hover:text-white'
-                            }`}
-                          >
-                            {status === 'all' ? 'Toutes' : status}
-                          </button>
-                        );
-                      }
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {orders.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={onExportOrdersCsv}
+                        className="inline-flex h-10 items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 text-xs font-semibold text-zinc-200 transition-colors hover:border-amber-400 hover:text-amber-400 whitespace-nowrap cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Exporter CSV</span>
+                      </button>
                     )}
+
+                    <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/70 p-1">
+                      {(['all', 'Confirmée', 'En préparation', 'Expédiée'] as const).map(
+                        (status) => {
+                          const active = orderStatusFilter === status;
+                          return (
+                            <button
+                              key={status}
+                              type="button"
+                              onClick={() => setOrderStatusFilter(status)}
+                              className={`h-9 rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                                active
+                                  ? 'bg-zinc-100 text-zinc-950'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {status === 'all' ? 'Toutes' : status}
+                            </button>
+                          );
+                        }
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1012,16 +1310,26 @@ export function AdminDashboard({
                             <p className="mt-1 text-xs text-zinc-400">
                               {order.shipping.address}, {order.shipping.postalCode}{' '}
                               {order.shipping.city} ·{' '}
-                              {order.shipping.paymentMethod === 'cod'
-                                ? 'Paiement à la livraison'
-                                : 'Carte bancaire'}
+                              {order.paidWithStripe
+                                ? 'Carte (Stripe vérifié)'
+                                : order.shipping.paymentMethod === 'cod'
+                                  ? 'Paiement à la livraison'
+                                  : 'Carte bancaire'}
                             </p>
                           </div>
 
-                          <div className="flex items-center gap-4">
+                          <div className="flex flex-wrap items-center gap-3">
                             <span className="font-mono text-base font-bold tabular-nums text-amber-400">
                               {formatEuro(order.totalCents)}
                             </span>
+                            <button
+                              type="button"
+                              onClick={() => setPrintOrder(order)}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 text-xs font-medium text-zinc-200 hover:border-zinc-500 hover:text-white cursor-pointer"
+                            >
+                              <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Bon de préparation</span>
+                            </button>
                             <select
                               value={order.status}
                               onChange={(e) => {
@@ -1607,7 +1915,106 @@ export function AdminDashboard({
                   </div>
                 </section>
 
-                {/* Group 4: Footer & Contact */}
+                {/* Group 4: Hero & Story Banners Visuals */}
+                <section className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-6">
+                  <h2 className="font-display text-base font-bold text-white">
+                    Images principales de la boutique (Héros &amp; Histoire)
+                  </h2>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    Conservez vos visuels actuels ou remplacez-les directement depuis votre ordinateur ou par URL.
+                  </p>
+                  <div className="mt-4 grid gap-6 sm:grid-cols-2">
+                    <div className="space-y-3 border border-zinc-800 bg-zinc-950 p-4">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold uppercase tracking-wider text-zinc-300">
+                          Image bannière Héros
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setContentDraft({ ...contentDraft, heroImageUrl: HERO_IMAGE_URL })
+                          }
+                          className="text-[11px] text-zinc-400 underline hover:text-amber-400 cursor-pointer"
+                        >
+                          Image par défaut
+                        </button>
+                      </div>
+                      <div className="aspect-[16/9] overflow-hidden border border-zinc-800 bg-zinc-900">
+                        <img
+                          src={contentDraft.heroImageUrl || HERO_IMAGE_URL}
+                          alt="Aperçu bannière Héros"
+                          className="h-full w-full object-cover"
+                        />
+                      </div>
+                      <label className="flex h-9 cursor-pointer items-center justify-center gap-2 border border-dashed border-zinc-700 bg-zinc-900/60 px-3 text-xs font-semibold text-zinc-200 hover:border-amber-400 hover:text-amber-400">
+                        <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Importer une image Héros</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="sr-only"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            try {
+                              const encoded = await compressUploadedImage(file);
+                              setContentDraft((prev) => ({ ...prev, heroImageUrl: encoded }));
+                            } catch {
+                              // Ignore invalid file
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="space-y-3 border border-zinc-800 bg-zinc-950 p-4">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold uppercase tracking-wider text-zinc-300">
+                          Image section Histoire / Atelier
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setContentDraft({ ...contentDraft, storyImageUrl: STORY_IMAGE_URL })
+                          }
+                          className="text-[11px] text-zinc-400 underline hover:text-amber-400 cursor-pointer"
+                        >
+                          Image par défaut
+                        </button>
+                      </div>
+                      <div className="aspect-[16/9] overflow-hidden border border-zinc-800 bg-zinc-900">
+                        <img
+                          src={contentDraft.storyImageUrl || STORY_IMAGE_URL}
+                          alt="Aperçu image Histoire"
+                          className="h-full w-full object-cover"
+                        />
+                      </div>
+                      <label className="flex h-9 cursor-pointer items-center justify-center gap-2 border border-dashed border-zinc-700 bg-zinc-900/60 px-3 text-xs font-semibold text-zinc-200 hover:border-amber-400 hover:text-amber-400">
+                        <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Importer une image Histoire</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="sr-only"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            try {
+                              const encoded = await compressUploadedImage(file);
+                              setContentDraft((prev) => ({ ...prev, storyImageUrl: encoded }));
+                            } catch {
+                              // Ignore invalid file
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Group 5: Footer & Contact */}
                 <section className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-6">
                   <h2 className="font-display text-base font-bold text-white">
                     Pied de page &amp; contact
@@ -1712,7 +2119,7 @@ export function AdminDashboard({
                 )}
 
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <div className="sm:col-span-2">
+                  <div>
                     <label className="mb-1.5 block text-xs font-medium text-zinc-300" htmlFor="ed-name">
                       Nom de l’article *
                     </label>
@@ -1723,6 +2130,20 @@ export function AdminDashboard({
                       value={draft.name}
                       onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                       placeholder="Ex. Hoodie Zip Heavyweight Graphite"
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-zinc-300" htmlFor="ed-brand">
+                      Marque / Ligne
+                    </label>
+                    <input
+                      id="ed-brand"
+                      type="text"
+                      value={draft.brand}
+                      onChange={(e) => setDraft({ ...draft, brand: e.target.value })}
+                      placeholder="Ex. YY STUDIO, Nike, New Balance..."
                       className={inputClass}
                     />
                   </div>
@@ -1751,16 +2172,31 @@ export function AdminDashboard({
 
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-zinc-300" htmlFor="ed-stock">
-                      Stock disponible *
+                      Stock disponible {draft.useSizeStocks ? '(auto-calculé)' : '*'}
                     </label>
                     <input
                       id="ed-stock"
                       type="number"
                       min="0"
                       required
-                      value={draft.stock}
+                      disabled={draft.useSizeStocks}
+                      value={
+                        draft.useSizeStocks
+                          ? String(
+                              draft.sizesText
+                                .split(',')
+                                .map((s) => s.trim())
+                                .filter(Boolean)
+                                .reduce(
+                                  (sum, sz) =>
+                                    sum + Math.max(0, parseInt(draft.sizeStocks[sz] ?? '0', 10) || 0),
+                                  0
+                                )
+                            )
+                          : draft.stock
+                      }
                       onChange={(e) => setDraft({ ...draft, stock: e.target.value })}
-                      className={`${inputClass} font-mono`}
+                      className={`${inputClass} font-mono disabled:opacity-60`}
                     />
                   </div>
 
@@ -1824,6 +2260,50 @@ export function AdminDashboard({
                       className={inputClass}
                     />
                   </div>
+                </div>
+
+                {/* Optional Per-Size Stock Management */}
+                <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-3.5">
+                  <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-zinc-200">
+                    <span>Gérer le stock par taille / pointure</span>
+                    <input
+                      type="checkbox"
+                      checked={draft.useSizeStocks}
+                      onChange={(e) => setDraft({ ...draft, useSizeStocks: e.target.checked })}
+                      className="h-4 w-4 accent-amber-400"
+                    />
+                  </label>
+                  {draft.useSizeStocks && (
+                    <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4">
+                      {draft.sizesText
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                        .map((sz) => (
+                          <div key={`sz-${sz}`} className="flex items-center gap-1.5">
+                            <span className="w-9 font-mono text-xs font-bold text-zinc-300">
+                              {sz}
+                            </span>
+                            <input
+                              type="number"
+                              min="0"
+                              value={draft.sizeStocks[sz] ?? '0'}
+                              onChange={(e) =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  sizeStocks: {
+                                    ...prev.sizeStocks,
+                                    [sz]: e.target.value,
+                                  },
+                                }))
+                              }
+                              aria-label={`Stock taille ${sz}`}
+                              className="h-8 w-full rounded border border-zinc-700 bg-zinc-950 px-2 font-mono text-xs text-white focus:border-amber-400 focus:outline-none"
+                            />
+                          </div>
+                        ))}
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -2099,6 +2579,114 @@ export function AdminDashboard({
                 })()}
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Printable Packing Slip Modal */}
+      {printOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Bon de préparation ${printOrder.id}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPrintOrder(null);
+          }}
+        >
+          <div className="w-full max-w-lg border border-zinc-700 bg-white p-6 text-zinc-950 shadow-2xl">
+            <div className="flex items-start justify-between border-b border-zinc-200 pb-4">
+              <div>
+                <p className="font-mono text-xs font-bold uppercase tracking-wider text-zinc-500">
+                  {siteContent.brandName} · Bon de préparation
+                </p>
+                <h2 className="mt-1 font-display text-xl font-extrabold text-zinc-950">
+                  Commande #{printOrder.id}
+                </h2>
+                <p className="text-xs text-zinc-600">
+                  Passée le {new Date(printOrder.createdAt).toLocaleString('fr-FR')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrintOrder(null)}
+                aria-label="Fermer l’aperçu d’impression"
+                className="flex h-8 w-8 items-center justify-center rounded text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 cursor-pointer print:hidden"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-4 text-xs">
+              <div>
+                <p className="font-bold uppercase tracking-wider text-zinc-500">Destinataire</p>
+                <p className="mt-1 font-semibold">{printOrder.shipping.fullName}</p>
+                <p>{printOrder.shipping.address}</p>
+                <p>
+                  {printOrder.shipping.postalCode} {printOrder.shipping.city}
+                </p>
+                <p>{printOrder.shipping.country}</p>
+              </div>
+              <div>
+                <p className="font-bold uppercase tracking-wider text-zinc-500">Contact &amp; Règlement</p>
+                <p className="mt-1">{printOrder.shipping.email}</p>
+                <p>{printOrder.shipping.phone}</p>
+                <p className="mt-1 font-semibold">
+                  {printOrder.paidWithStripe
+                    ? 'Payé par Stripe'
+                    : printOrder.shipping.paymentMethod === 'cod'
+                      ? `À encaisser : ${formatEuro(printOrder.totalCents)}`
+                      : 'Payé par carte'}
+                </p>
+              </div>
+            </div>
+
+            <table className="mt-5 w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-y border-zinc-300 text-zinc-600">
+                  <th className="py-2 font-bold">Article</th>
+                  <th className="py-2 font-bold">Variante</th>
+                  <th className="py-2 text-center font-bold">Qté</th>
+                  <th className="py-2 text-right font-bold">Sous-total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-200">
+                {printOrder.items.map((item) => (
+                  <tr key={`${item.productId}-${item.color}-${item.size}`}>
+                    <td className="py-2 font-medium">{item.name}</td>
+                    <td className="py-2 text-zinc-600">
+                      {item.color} · {item.size}
+                    </td>
+                    <td className="py-2 text-center font-mono font-bold">{item.quantity}</td>
+                    <td className="py-2 text-right font-mono">
+                      {formatEuro(item.priceCents * item.quantity)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="mt-4 border-t border-zinc-300 pt-3 text-right font-mono text-sm font-bold">
+              Total commande : {formatEuro(printOrder.totalCents)}
+            </div>
+
+            <div className="mt-6 flex justify-end gap-2 print:hidden">
+              <button
+                type="button"
+                onClick={() => setPrintOrder(null)}
+                className="h-9 border border-zinc-300 px-4 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 cursor-pointer"
+              >
+                Fermer
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex h-9 items-center gap-1.5 bg-zinc-950 px-4 text-xs font-bold text-white hover:bg-zinc-800 cursor-pointer"
+              >
+                <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Imprimer le bon</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
